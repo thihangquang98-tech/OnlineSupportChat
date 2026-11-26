@@ -78,6 +78,35 @@ namespace SupportChat.Api.Migrations
                     b.ToTable("ConversationParticipants");
                 });
 
+            modelBuilder.Entity("SupportChat.Api.Models.Message", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SenderName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("SentAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId", "SentAt");
+
+                    b.ToTable("Messages");
+                });
+
             modelBuilder.Entity("SupportChat.Api.Models.ConversationParticipant", b =>
                 {
                     b.HasOne("SupportChat.Api.Models.Conversation", "Conversation")
@@ -89,8 +118,21 @@ namespace SupportChat.Api.Migrations
                     b.Navigation("Conversation");
                 });
 
+            modelBuilder.Entity("SupportChat.Api.Models.Message", b =>
+                {
+                    b.HasOne("SupportChat.Api.Models.Conversation", "Conversation")
+                        .WithMany("Messages")
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+                });
+
             modelBuilder.Entity("SupportChat.Api.Models.Conversation", b =>
                 {
+                    b.Navigation("Messages");
+
                     b.Navigation("Participants");
                 });
 #pragma warning restore 612, 618

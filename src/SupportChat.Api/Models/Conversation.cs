@@ -1,3 +1,4 @@
+
 using System.ComponentModel.DataAnnotations;
 
 namespace SupportChat.Api.Models;
@@ -22,6 +23,11 @@ public class Conversation
 
     public DateTime? ClosedAt { get; set; }
 
+    // Danh sách người tham gia phiên hỗ trợ
     public ICollection<ConversationParticipant> Participants { get; set; }
         = new List<ConversationParticipant>();
+
+    // Danh sách tin nhắn thuộc phiên hỗ trợ
+    public ICollection<Message> Messages { get; set; }
+        = new List<Message>();
 }

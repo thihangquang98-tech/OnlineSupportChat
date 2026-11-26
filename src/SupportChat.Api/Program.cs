@@ -2,6 +2,7 @@
 using Microsoft.EntityFrameworkCore;
 using SupportChat.Api.Data;
 using SupportChat.Api.Hubs;
+using SupportChat.Api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,6 +15,9 @@ var connectionString = builder.Configuration
 
 builder.Services.AddDbContext<ChatDbContext>(options =>
     options.UseSqlite(connectionString));
+
+// Register Chat Service
+builder.Services.AddScoped<IChatService, ChatService>();
 
 // Register SignalR
 builder.Services.AddSignalR();
