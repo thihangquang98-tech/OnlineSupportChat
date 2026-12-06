@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using SupportChat.Api.Data;
 using SupportChat.Api.Hubs;
 using SupportChat.Api.Services;
+using SupportChat.Api.Settings;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,6 +16,15 @@ var connectionString = builder.Configuration
 
 builder.Services.AddDbContext<ChatDbContext>(options =>
     options.UseSqlite(connectionString));
+
+// Register RabbitMQ settings
+builder.Services.Configure<RabbitMqSettings>(
+    builder.Configuration.GetSection(RabbitMqSettings.SectionName)
+);
+
+// Register Chat Service
+// Register RabbitMQ Publisher
+builder.Services.AddSingleton<IRabbitMqPublisher, RabbitMqPublisher>();
 
 // Register Chat Service
 builder.Services.AddScoped<IChatService, ChatService>();

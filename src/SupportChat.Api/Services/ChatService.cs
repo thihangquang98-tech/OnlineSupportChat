@@ -1,6 +1,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using SupportChat.Api.Data;
+using SupportChat.Api.Events;
 using SupportChat.Api.Models;
 
 namespace SupportChat.Api.Services;
@@ -8,10 +9,14 @@ namespace SupportChat.Api.Services;
 public class ChatService : IChatService
 {
     private readonly ChatDbContext _context;
+    private readonly IRabbitMqPublisher _rabbitMqPublisher;
 
-    public ChatService(ChatDbContext context)
+    public ChatService(
+        ChatDbContext context,
+        IRabbitMqPublisher rabbitMqPublisher)
     {
         _context = context;
+        _rabbitMqPublisher = rabbitMqPublisher;
     }
 
     public async Task<Message> SendMessageAsync(
@@ -83,7 +88,22 @@ public class ChatService : IChatService
 
         await _context.SaveChangesAsync();
 
-        // 7. Trả về tin nhắn đã lưu
+        // 7. Tạo sự kiện MessageCreatedEvent
+        var messageEvent = new MessageCreatedEvent
+        {
+            MessageId = message.Id,
+            ConversationId = message.ConversationId,
+            SenderName = message.SenderName,
+            Content = message.Content,
+            CreatedAt = message.SentAt
+        };
+
+        // 8. Gửi sự kiện lên RabbitMQ
+        await _rabbitMqPublisher.PublishMessageCreatedAsync(
+            messageEvent
+        );
+
+        // 9. Trả về tin nhắn cho ChatHub
         return message;
     }
 }
