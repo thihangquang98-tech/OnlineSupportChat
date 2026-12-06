@@ -1,9 +1,8 @@
+namespace History.Worker.Models;
 
-namespace SupportChat.Api.Events;
-
-public class MessageCreatedEvent
+public class ProcessedEvent
 {
-    public Guid EventId { get; set; } = Guid.NewGuid();
+    public Guid EventId { get; set; }
 
     public Guid MessageId { get; set; }
 
@@ -14,4 +13,6 @@ public class MessageCreatedEvent
     public string Content { get; set; } = string.Empty;
 
     public DateTime CreatedAt { get; set; }
+
+    public DateTime ProcessedAt { get; set; }
 }

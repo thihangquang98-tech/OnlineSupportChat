@@ -1,8 +1,8 @@
 
 using Microsoft.EntityFrameworkCore;
 using SupportChat.Api.Data;
-using SupportChat.Api.Events;
 using SupportChat.Api.Models;
+using SupportChat.Contracts.Events;
 
 namespace SupportChat.Api.Services;
 
@@ -28,18 +28,16 @@ public class ChatService : IChatService
         if (string.IsNullOrWhiteSpace(content))
         {
             throw new InvalidOperationException(
-                "Nội dung tin nhắn không được để trống."
-            );
+                "Nội dung tin nhắn không được để trống.");
         }
 
         if (content.Length > 2000)
         {
             throw new InvalidOperationException(
-                "Nội dung tin nhắn không được vượt quá 2000 ký tự."
-            );
+                "Nội dung tin nhắn không được vượt quá 2000 ký tự.");
         }
 
-        // 2. Kiểm tra phiên hỗ trợ có tồn tại không
+        // 2. Kiểm tra phiên hỗ trợ
         var conversation = await _context.Conversations
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == conversationId);
@@ -47,33 +45,37 @@ public class ChatService : IChatService
         if (conversation == null)
         {
             throw new InvalidOperationException(
-                "Không tìm thấy phiên hỗ trợ."
-            );
+                "Không tìm thấy phiên hỗ trợ.");
         }
 
-        // 3. Không cho phép gửi tin nhắn vào phiên đã đóng
+        // 3. Kiểm tra trạng thái phiên
         if (conversation.Status == ConversationStatus.Closed)
         {
             throw new InvalidOperationException(
-                "Không thể gửi tin nhắn trong phiên đã đóng."
-            );
+                "Không thể gửi tin nhắn trong phiên đã đóng.");
         }
 
-        // 4. Kiểm tra người gửi có thuộc phiên hỗ trợ không
+        // 4. Tìm người tham gia theo ID
         var participant = await _context.ConversationParticipants
             .AsNoTracking()
-            .FirstOrDefaultAsync(p =>
-                p.Id == participantId &&
-                p.ConversationId == conversationId);
+            .FirstOrDefaultAsync(p => p.Id == participantId);
 
         if (participant == null)
         {
             throw new InvalidOperationException(
-                "Người gửi không thuộc phiên hỗ trợ này."
-            );
+                $"Không tìm thấy Participant có ID: {participantId}");
         }
 
-        // 5. Tạo tin nhắn mới
+        // 5. Xác nhận người tham gia thuộc đúng phiên
+        if (participant.ConversationId != conversationId)
+        {
+            throw new InvalidOperationException(
+                $"Participant không thuộc cuộc hội thoại này. " +
+                $"Participant ConversationId: {participant.ConversationId}, " +
+                $"Request ConversationId: {conversationId}");
+        }
+
+        // 6. Tạo tin nhắn
         var message = new Message
         {
             Id = Guid.NewGuid(),
@@ -83,12 +85,11 @@ public class ChatService : IChatService
             SentAt = DateTime.UtcNow
         };
 
-        // 6. Lưu tin nhắn vào SQLite
+        // 7. Lưu tin nhắn vào SQLite
         _context.Messages.Add(message);
-
         await _context.SaveChangesAsync();
 
-        // 7. Tạo sự kiện MessageCreatedEvent
+        // 8. Tạo sự kiện
         var messageEvent = new MessageCreatedEvent
         {
             MessageId = message.Id,
@@ -98,12 +99,10 @@ public class ChatService : IChatService
             CreatedAt = message.SentAt
         };
 
-        // 8. Gửi sự kiện lên RabbitMQ
+        // 9. Publish sự kiện lên RabbitMQ
         await _rabbitMqPublisher.PublishMessageCreatedAsync(
-            messageEvent
-        );
+            messageEvent);
 
-        // 9. Trả về tin nhắn cho ChatHub
         return message;
     }
 }

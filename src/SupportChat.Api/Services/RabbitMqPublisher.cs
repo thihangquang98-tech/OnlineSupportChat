@@ -2,7 +2,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
-using SupportChat.Api.Events;
+using SupportChat.Contracts.Events;
 using SupportChat.Api.Settings;
 
 namespace SupportChat.Api.Services;
@@ -135,3 +135,4 @@ public class RabbitMqPublisher : IRabbitMqPublisher, IAsyncDisposable
         }
     }
 }
+

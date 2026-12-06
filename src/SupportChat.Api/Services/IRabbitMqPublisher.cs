@@ -1,5 +1,4 @@
-
-using SupportChat.Api.Events;
+using SupportChat.Contracts.Events;
 
 namespace SupportChat.Api.Services;
 
