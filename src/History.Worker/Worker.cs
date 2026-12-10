@@ -1,3 +1,4 @@
+
 using System.Text.Json;
 using History.Worker.Data;
 using History.Worker.Models;
@@ -12,6 +13,8 @@ namespace History.Worker;
 
 public class Worker : BackgroundService
 {
+    private const string RetryCountHeader = "x-retry-count";
+
     private readonly ILogger<Worker> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly RabbitMqSettings _settings;
@@ -31,7 +34,6 @@ public class Worker : BackgroundService
     {
         try
         {
-            // Initialize the history database
             using (var scope = _scopeFactory.CreateScope())
             {
                 var db = scope.ServiceProvider
@@ -40,7 +42,6 @@ public class Worker : BackgroundService
                 await db.Database.EnsureCreatedAsync(stoppingToken);
             }
 
-            // Configure RabbitMQ connection
             var factory = new ConnectionFactory
             {
                 HostName = _settings.HostName,
@@ -54,21 +55,26 @@ public class Worker : BackgroundService
             await using var connection =
                 await factory.CreateConnectionAsync(stoppingToken);
 
+            var channelOptions = new CreateChannelOptions(
+                publisherConfirmationsEnabled: true,
+                publisherConfirmationTrackingEnabled: true);
+
             await using var channel =
                 await connection.CreateChannelAsync(
-                    cancellationToken: stoppingToken);
+                    channelOptions,
+                    stoppingToken);
 
-            // Declare exchange, queue and binding
+            // Main Exchange and Queue
             await channel.ExchangeDeclareAsync(
-                exchange: _settings.Exchange,
-                type: ExchangeType.Topic,
+                _settings.Exchange,
+                ExchangeType.Topic,
                 durable: true,
                 autoDelete: false,
                 arguments: null,
                 cancellationToken: stoppingToken);
 
             await channel.QueueDeclareAsync(
-                queue: _settings.Queue,
+                _settings.Queue,
                 durable: true,
                 exclusive: false,
                 autoDelete: false,
@@ -76,13 +82,80 @@ public class Worker : BackgroundService
                 cancellationToken: stoppingToken);
 
             await channel.QueueBindAsync(
-                queue: _settings.Queue,
-                exchange: _settings.Exchange,
-                routingKey: _settings.RoutingKey,
+                _settings.Queue,
+                _settings.Exchange,
+                _settings.RoutingKey,
                 arguments: null,
                 cancellationToken: stoppingToken);
 
-            // Process one message at a time
+            // Retry Exchange
+            await channel.ExchangeDeclareAsync(
+                _settings.RetryExchange,
+                ExchangeType.Direct,
+                durable: true,
+                autoDelete: false,
+                arguments: null,
+                cancellationToken: stoppingToken);
+
+            // Retry Queue with 10-second TTL
+            var retryArguments = new Dictionary<string, object?>
+            {
+                ["x-message-ttl"] =
+                    (long)_settings.RetryDelayMilliseconds,
+
+                ["x-dead-letter-exchange"] =
+                    _settings.Exchange,
+
+                ["x-dead-letter-routing-key"] =
+                    _settings.RoutingKey
+            };
+
+            await channel.QueueDeclareAsync(
+                _settings.RetryQueue,
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                arguments: retryArguments,
+                cancellationToken: stoppingToken);
+
+            await channel.QueueBindAsync(
+                _settings.RetryQueue,
+                _settings.RetryExchange,
+                _settings.RetryRoutingKey,
+                arguments: null,
+                cancellationToken: stoppingToken);
+
+            // Dead Letter Exchange
+            await channel.ExchangeDeclareAsync(
+                _settings.DeadLetterExchange,
+                ExchangeType.Direct,
+                durable: true,
+                autoDelete: false,
+                arguments: null,
+                cancellationToken: stoppingToken);
+
+            // Dead Letter Queue
+            await channel.QueueDeclareAsync(
+                _settings.DeadLetterQueue,
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                arguments: null,
+                cancellationToken: stoppingToken);
+
+            await channel.QueueBindAsync(
+                _settings.DeadLetterQueue,
+                _settings.DeadLetterExchange,
+                _settings.DeadLetterRoutingKey,
+                arguments: null,
+                cancellationToken: stoppingToken);
+
+            _logger.LogInformation(
+                "RabbitMQ topology initialized. Main={MainQueue}, Retry={RetryQueue}, DLQ={DLQ}",
+                _settings.Queue,
+                _settings.RetryQueue,
+                _settings.DeadLetterQueue);
+
             await channel.BasicQosAsync(
                 prefetchSize: 0,
                 prefetchCount: 1,
@@ -93,14 +166,15 @@ public class Worker : BackgroundService
 
             consumer.ReceivedAsync += async (_, eventArgs) =>
             {
+                var body = eventArgs.Body.ToArray();
+
                 MessageCreatedEvent? messageEvent;
 
-                // Deserialize the incoming event
+                // Deserialize event
                 try
                 {
                     messageEvent =
-                        JsonSerializer.Deserialize<MessageCreatedEvent>(
-                            eventArgs.Body.Span);
+                        JsonSerializer.Deserialize<MessageCreatedEvent>(body);
 
                     if (messageEvent is null ||
                         messageEvent.EventId == Guid.Empty)
@@ -113,16 +187,39 @@ public class Worker : BackgroundService
                 {
                     _logger.LogError(
                         ex,
-                        "Invalid RabbitMQ event. Message will be rejected.");
+                        "Invalid event. Sending message to DLQ.");
 
-                    await channel.BasicNackAsync(
-                        deliveryTag: eventArgs.DeliveryTag,
-                        multiple: false,
-                        requeue: false,
-                        cancellationToken: stoppingToken);
+                    try
+                    {
+                        await PublishToDeadLetterAsync(
+                            channel,
+                            body,
+                            0,
+                            stoppingToken);
+
+                        await channel.BasicAckAsync(
+                            eventArgs.DeliveryTag,
+                            false,
+                            stoppingToken);
+                    }
+                    catch (Exception publishException)
+                    {
+                        _logger.LogError(
+                            publishException,
+                            "Could not publish invalid message to DLQ.");
+
+                        await channel.BasicNackAsync(
+                            eventArgs.DeliveryTag,
+                            false,
+                            true,
+                            stoppingToken);
+                    }
 
                     return;
                 }
+
+                var retryCount = GetRetryCount(
+                    eventArgs.BasicProperties);
 
                 try
                 {
@@ -131,7 +228,6 @@ public class Worker : BackgroundService
                     var db = scope.ServiceProvider
                         .GetRequiredService<HistoryDbContext>();
 
-                    // Check whether this event was already processed
                     var alreadyProcessed = await db.ProcessedEvents
                         .AnyAsync(
                             x => x.EventId == messageEvent.EventId,
@@ -144,14 +240,15 @@ public class Worker : BackgroundService
                             messageEvent.EventId);
 
                         await channel.BasicAckAsync(
-                            deliveryTag: eventArgs.DeliveryTag,
-                            multiple: false,
-                            cancellationToken: stoppingToken);
+                            eventArgs.DeliveryTag,
+                            false,
+                            stoppingToken);
 
                         return;
                     }
 
-                    // Save the processed event
+
+                    // Save event to SQLite
                     var processedEvent = new ProcessedEvent
                     {
                         EventId = messageEvent.EventId,
@@ -167,11 +264,10 @@ public class Worker : BackgroundService
 
                     await db.SaveChangesAsync(stoppingToken);
 
-                    // Acknowledge only after successful database save
                     await channel.BasicAckAsync(
-                        deliveryTag: eventArgs.DeliveryTag,
-                        multiple: false,
-                        cancellationToken: stoppingToken);
+                        eventArgs.DeliveryTag,
+                        false,
+                        stoppingToken);
 
                     _logger.LogInformation(
                         "Successfully processed event {EventId} from {SenderName}.",
@@ -182,14 +278,59 @@ public class Worker : BackgroundService
                 {
                     _logger.LogError(
                         ex,
-                        "Failed to process event {EventId}. Message will be requeued.",
-                        messageEvent.EventId);
+                        "Failed to process event {EventId}. Retry count: {RetryCount}.",
+                        messageEvent.EventId,
+                        retryCount);
 
-                    await channel.BasicNackAsync(
-                        deliveryTag: eventArgs.DeliveryTag,
-                        multiple: false,
-                        requeue: true,
-                        cancellationToken: stoppingToken);
+                    try
+                    {
+                        if (retryCount < _settings.MaxRetryCount)
+                        {
+                            var nextRetryCount = retryCount + 1;
+
+                            await PublishToRetryAsync(
+                                channel,
+                                body,
+                                nextRetryCount,
+                                stoppingToken);
+
+                            _logger.LogWarning(
+                                "Event {EventId} sent to Retry Queue. Attempt {Attempt}/{MaxAttempts}.",
+                                messageEvent.EventId,
+                                nextRetryCount,
+                                _settings.MaxRetryCount);
+                        }
+                        else
+                        {
+                            await PublishToDeadLetterAsync(
+                                channel,
+                                body,
+                                retryCount,
+                                stoppingToken);
+
+                            _logger.LogError(
+                                "Event {EventId} exceeded retry limit. Sent to DLQ.",
+                                messageEvent.EventId);
+                        }
+
+                        await channel.BasicAckAsync(
+                            eventArgs.DeliveryTag,
+                            false,
+                            stoppingToken);
+                    }
+                    catch (Exception publishException)
+                    {
+                        _logger.LogError(
+                            publishException,
+                            "Failed to forward event {EventId}. Requeue original message.",
+                            messageEvent.EventId);
+
+                        await channel.BasicNackAsync(
+                            eventArgs.DeliveryTag,
+                            false,
+                            true,
+                            stoppingToken);
+                    }
                 }
             };
 
@@ -214,8 +355,76 @@ public class Worker : BackgroundService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "History Worker encountered an error.");
+            _logger.LogError(
+                ex,
+                "History Worker encountered an error.");
+
             throw;
         }
+    }
+
+    private static int GetRetryCount(
+        IReadOnlyBasicProperties properties)
+    {
+        if (properties.Headers is null ||
+            !properties.Headers.TryGetValue(
+                RetryCountHeader,
+                out var value) ||
+            value is null)
+        {
+            return 0;
+        }
+
+        return Convert.ToInt32(value);
+    }
+
+    private async Task PublishToRetryAsync(
+        IChannel channel,
+        byte[] body,
+        int retryCount,
+        CancellationToken cancellationToken)
+    {
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            ContentType = "application/json",
+            Headers = new Dictionary<string, object?>
+            {
+                [RetryCountHeader] = retryCount
+            }
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: _settings.RetryExchange,
+            routingKey: _settings.RetryRoutingKey,
+            mandatory: true,
+            basicProperties: properties,
+            body: body,
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task PublishToDeadLetterAsync(
+        IChannel channel,
+        byte[] body,
+        int retryCount,
+        CancellationToken cancellationToken)
+    {
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            ContentType = "application/json",
+            Headers = new Dictionary<string, object?>
+            {
+                [RetryCountHeader] = retryCount
+            }
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: _settings.DeadLetterExchange,
+            routingKey: _settings.DeadLetterRoutingKey,
+            mandatory: true,
+            basicProperties: properties,
+            body: body,
+            cancellationToken: cancellationToken);
     }
 }
