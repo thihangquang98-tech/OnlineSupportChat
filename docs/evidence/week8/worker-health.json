@@ -5,8 +5,8 @@
   "consumers": 1,
   "queueState": "running",
   "heartbeatStatus": "Running",
-  "lastHeartbeatAt": "2026-12-28T09:09:06Z",
-  "heartbeatAgeSeconds": 0.9699562,
+  "lastHeartbeatAt": "2026-12-28T09:17:14Z",
+  "heartbeatAgeSeconds": 9.4868349,
   "heartbeatTimeoutSeconds": 30,
-  "checkedAt": "2026-12-28T09:09:06.9699597Z"
+  "checkedAt": "2026-12-28T09:17:23.4868372Z"
 }
