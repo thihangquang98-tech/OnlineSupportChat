@@ -83,3 +83,43 @@ were implemented and verified successfully.
 
 One historical retry-test message remains in the Dead Letter Queue
 and is documented for traceability.
+
+## 7. Additional Verification - 28/12/2026
+
+### 7.1 Build Verification
+All 7 project files were built successfully using individual
+.csproj builds. The API was rebuilt after stopping the running
+API process to release locked DLL files.
+
+### 7.2 Live SignalR Test
+- Customer and Agent connected to the same conversation.
+- Both participants joined the conversation group.
+- Messages were exchanged through SignalR.
+- Customer received the Agent message in real time.
+
+### 7.3 Message Persistence Check
+- REST conversation history returned 7 messages.
+- SQLite ProcessedEvents contained 6 corresponding records.
+- 5 newly tested messages were confirmed persisted.
+- One older REST message was not found in ProcessedEvents.
+- Further investigation is required for complete history reconciliation.
+
+### 7.4 Conversation Close Event
+ConversationClosedEvent was published successfully.
+History Worker processed the event and persisted it in
+ProcessedConversations.
+
+### 7.5 Latest Monitoring Snapshot
+- Worker Health: Healthy.
+- Heartbeat: Running.
+- Main Queue: 0 messages, 1 consumer.
+- Retry Queue: 0 messages.
+- Dead Letter Queue: 1 historical test message.
+- Published: 15.
+- Processed: 14.
+- Failed: 0.
+- Retried: 0.
+
+The remaining DLQ message was preserved for traceability.
+The difference between Published and Processed remains documented
+for further reconciliation.

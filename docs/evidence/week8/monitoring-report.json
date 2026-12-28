@@ -1,6 +1,6 @@
 {
   "status": "Healthy",
-  "generatedAt": "2026-12-28T09:17:23.5023701Z",
+  "generatedAt": "2026-12-28T13:15:15.3785939Z",
   "queues": {
     "status": "Healthy",
     "totalQueues": 3,
@@ -32,11 +32,11 @@
     ]
   },
   "metrics": {
-    "published": 8,
-    "processed": 7,
+    "published": 15,
+    "processed": 14,
     "failed": 0,
     "retried": 0,
-    "updatedAt": "2026-12-28T08:22:07"
+    "updatedAt": "2026-12-28T13:08:46"
   },
   "workerHealth": {
     "status": "Healthy",
@@ -45,8 +45,8 @@
     "consumers": 1,
     "queueState": "running",
     "heartbeatStatus": "Running",
-    "lastHeartbeatAt": "2026-12-28T09:17:14Z",
-    "heartbeatAgeSeconds": 9.502367,
+    "lastHeartbeatAt": "2026-12-28T13:15:13Z",
+    "heartbeatAgeSeconds": 2.3784117,
     "heartbeatTimeoutSeconds": 30
   }
 }

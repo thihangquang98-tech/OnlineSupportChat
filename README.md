@@ -220,24 +220,74 @@ Minh chứng kiểm thử và Monitoring:
 
 ## 10. Kết quả kiểm thử và trạng thái dự án
 
-Các nội dung đã được kiểm tra:
+### 10.1. Build Verification - 28/12/2026
+
+Đã build thành công 7/7 project `.csproj`:
+
+- SupportChat.Contracts
+- SupportChat.Monitoring
+- SupportChat.Api
+- History.Worker
+- History.DlqTool
+- SupportChat.ClientTest
+- SignalRTest
+
+Repository hiện không chứa file `.sln` hoặc `.slnx`, vì vậy các project được build trực tiếp.
+
+### 10.2. Functional Testing
 
 - REST API quản lý cuộc trò chuyện.
-- SignalR kết nối và trao đổi tin nhắn theo nhóm.
-- RabbitMQ publish và consume sự kiện.
-- History Worker lưu dữ liệu vào SQLite.
-- Sự kiện đóng cuộc trò chuyện được xử lý và lưu trữ.
-- Retry Queue và Dead Letter Queue.
-- Monitoring API và Worker Heartbeat.
-- Build 7 project thành công trong lần kiểm tra trước khi cập nhật cấu hình RabbitMQ.
+- SignalR kết nối Customer và Agent.
+- Hai phía trao đổi tin nhắn thời gian thực qua cùng Conversation Group.
+- REST API truy xuất lịch sử tin nhắn.
+- RabbitMQ publish và History Worker consume sự kiện.
+- ConversationClosedEvent được xử lý và lưu vào SQLite ProcessedConversations.
 
-Trạng thái vận hành gần nhất đã xác nhận:
-- API chạy tại `localhost:5063`.
-- RabbitMQ sử dụng cổng `5674`.
-- History Worker đang consume Main Queue.
-- Worker Health trả về `Healthy`.
-- DLQ còn một thông điệp kiểm thử lịch sử đã được xác định và giữ lại để kiểm tra.
+Kết quả kiểm tra lịch sử của cuộc trò chuyện demo ngày 28/12/2026:
+- REST API trả về 7 tin nhắn.
+- SQLite ProcessedEvents có 6 bản ghi tương ứng.
+- 5 tin nhắn kiểm thử mới được xác nhận có trong SQLite.
+- Còn một bản ghi lịch sử cũ chưa tìm thấy trong ProcessedEvents; cần kiểm tra bổ sung trước khi kết luận đồng bộ toàn bộ lịch sử.
+
+### 10.3. Monitoring Status - 28/12/2026
+
+- API: Running tại `localhost:5063`.
+- RabbitMQ: `localhost:5674`.
+- Worker Health: Healthy.
+- Heartbeat: Running.
+- Main Queue: Running, 0 message, 1 consumer.
+- Retry Queue: Running, 0 message.
+- Dead Letter Queue: Running, còn 1 thông điệp kiểm thử lịch sử.
+
+Metrics tại lần kiểm tra gần nhất:
+- Published: 15.
+- Processed: 14.
+- Failed: 0.
+- Retried: 0.
+
+Sự chênh lệch Published và Processed được ghi nhận để tiếp tục đối chiếu; không kết luận mất sự kiện chỉ dựa trên hai chỉ số tổng hợp.
+
+### 10.4. Retry và Dead Letter Queue
+
+Thông điệp `WEEK6_FORCE_RETRY_TEST` còn trong DLQ, đã được xác định là dữ liệu kiểm thử cũ với retry count 3.
+
+Thông điệp được giữ lại để bảo toàn minh chứng Retry/DLQ.
+
+### 10.5. Evidence
+
+Các dữ liệu Monitoring mới nhất được lưu tại:
+
+`docs/evidence/week8/`
+
+Bao gồm:
+- queues.json
+- metrics.json
+- worker-health.json
+- monitoring-report.json
+- dlq-analysis.txt
+- build-summary.txt
+- week8-report.md
 
 ---
 
-**Dự án đã hoàn thành các nội dung triển khai và kiểm thử đến tuần 8.**
+**Dự án đã hoàn thành các nội dung triển khai chính đến tuần 8. Các điểm cần đối chiếu về đồng bộ lịch sử và metrics được ghi nhận riêng, không che giấu sai lệch kiểm thử.**
