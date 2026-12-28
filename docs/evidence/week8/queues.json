@@ -1,7 +1,7 @@
 {
   "status": "Healthy",
   "totalQueues": 3,
-  "checkedAt": "2026-12-28T08:33:01.7653208Z",
+  "checkedAt": "2026-12-28T09:09:06.8755825Z",
   "queues": [
     {
       "name": "supportchat.message.created",

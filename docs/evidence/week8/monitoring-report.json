@@ -1,6 +1,6 @@
 {
   "status": "Healthy",
-  "generatedAt": "2026-12-28T08:33:01.8470414Z",
+  "generatedAt": "2026-12-28T09:09:06.997564Z",
   "queues": {
     "status": "Healthy",
     "totalQueues": 3,
@@ -45,8 +45,8 @@
     "consumers": 1,
     "queueState": "running",
     "heartbeatStatus": "Running",
-    "lastHeartbeatAt": "2026-12-28T08:32:54Z",
-    "heartbeatAgeSeconds": 7.8470325,
+    "lastHeartbeatAt": "2026-12-28T09:09:06Z",
+    "heartbeatAgeSeconds": 0.9973324,
     "heartbeatTimeoutSeconds": 30
   }
 }
