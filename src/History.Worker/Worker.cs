@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using SupportChat.Contracts.Events;
+using SupportChat.Monitoring.Services;
 
 namespace History.Worker;
 
@@ -40,6 +41,18 @@ public class Worker : BackgroundService
                     .GetRequiredService<HistoryDbContext>();
 
                 await db.Database.EnsureCreatedAsync(stoppingToken);
+
+                await db.Database.ExecuteSqlRawAsync(
+                    """
+                    CREATE TABLE IF NOT EXISTS ProcessedConversations
+                    (
+                        EventId TEXT NOT NULL PRIMARY KEY,
+                        ConversationId TEXT NOT NULL,
+                        ClosedAt TEXT NOT NULL,
+                        ProcessedAt TEXT NOT NULL
+                    );
+                    """,
+                    stoppingToken);
             }
 
             var factory = new ConnectionFactory
@@ -97,7 +110,6 @@ public class Worker : BackgroundService
                 arguments: null,
                 cancellationToken: stoppingToken);
 
-            // Retry Queue with 10-second TTL
             var retryArguments = new Dictionary<string, object?>
             {
                 ["x-message-ttl"] =
@@ -167,102 +179,61 @@ public class Worker : BackgroundService
             consumer.ReceivedAsync += async (_, eventArgs) =>
             {
                 var body = eventArgs.Body.ToArray();
+                var eventType = eventArgs.BasicProperties.Type;
+                var retryCount = GetRetryCount(eventArgs.BasicProperties);
 
-                MessageCreatedEvent? messageEvent;
+                Guid eventId = Guid.Empty;
 
-                // Deserialize event
                 try
                 {
-                    messageEvent =
-                        JsonSerializer.Deserialize<MessageCreatedEvent>(body);
+                    if (eventType == nameof(MessageCreatedEvent))
+                    {
+                        var messageEvent =
+                            JsonSerializer.Deserialize<MessageCreatedEvent>(body);
 
-                    if (messageEvent is null ||
-                        messageEvent.EventId == Guid.Empty)
+                        if (messageEvent is null ||
+                            messageEvent.EventId == Guid.Empty ||
+                            messageEvent.MessageId == Guid.Empty ||
+                            messageEvent.ConversationId == Guid.Empty)
+                        {
+                            throw new JsonException(
+                                "Invalid MessageCreatedEvent.");
+                        }
+
+                        eventId = messageEvent.EventId;
+
+                        await ProcessMessageCreatedAsync(
+                            messageEvent,
+                            stoppingToken);
+                    }
+                    else if (eventType == nameof(ConversationClosedEvent))
+                    {
+                        var closedEvent =
+                            JsonSerializer.Deserialize<ConversationClosedEvent>(body);
+
+                        if (closedEvent is null ||
+                            closedEvent.EventId == Guid.Empty ||
+                            closedEvent.ConversationId == Guid.Empty)
+                        {
+                            throw new JsonException(
+                                "Invalid ConversationClosedEvent.");
+                        }
+
+                        eventId = closedEvent.EventId;
+
+                        await ProcessConversationClosedAsync(
+                            closedEvent,
+                            stoppingToken);
+                    }
+                    else
                     {
                         throw new JsonException(
-                            "Invalid or empty MessageCreatedEvent.");
-                    }
-                }
-                catch (JsonException ex)
-                {
-                    _logger.LogError(
-                        ex,
-                        "Invalid event. Sending message to DLQ.");
-
-                    try
-                    {
-                        await PublishToDeadLetterAsync(
-                            channel,
-                            body,
-                            0,
-                            stoppingToken);
-
-                        await channel.BasicAckAsync(
-                            eventArgs.DeliveryTag,
-                            false,
-                            stoppingToken);
-                    }
-                    catch (Exception publishException)
-                    {
-                        _logger.LogError(
-                            publishException,
-                            "Could not publish invalid message to DLQ.");
-
-                        await channel.BasicNackAsync(
-                            eventArgs.DeliveryTag,
-                            false,
-                            true,
-                            stoppingToken);
+                            $"Unsupported event type: {eventType ?? "(null)"}");
                     }
 
-                    return;
-                }
-
-                var retryCount = GetRetryCount(
-                    eventArgs.BasicProperties);
-
-                try
-                {
-                    using var scope = _scopeFactory.CreateScope();
-
-                    var db = scope.ServiceProvider
-                        .GetRequiredService<HistoryDbContext>();
-
-                    var alreadyProcessed = await db.ProcessedEvents
-                        .AnyAsync(
-                            x => x.EventId == messageEvent.EventId,
-                            stoppingToken);
-
-                    if (alreadyProcessed)
-                    {
-                        _logger.LogInformation(
-                            "Duplicate event {EventId} ignored.",
-                            messageEvent.EventId);
-
-                        await channel.BasicAckAsync(
-                            eventArgs.DeliveryTag,
-                            false,
-                            stoppingToken);
-
-                        return;
-                    }
-
-
-                    // Save event to SQLite
-                    var processedEvent = new ProcessedEvent
-                    {
-                        EventId = messageEvent.EventId,
-                        MessageId = messageEvent.MessageId,
-                        ConversationId = messageEvent.ConversationId,
-                        SenderName = messageEvent.SenderName,
-                        Content = messageEvent.Content,
-                        CreatedAt = messageEvent.CreatedAt,
-                        ProcessedAt = DateTime.UtcNow
-                    };
-
-                    db.ProcessedEvents.Add(processedEvent);
-
-                    await db.SaveChangesAsync(stoppingToken);
+                    await RecordMetricSafelyAsync(
+                        metrics => metrics.IncrementProcessedAsync(),
+                        stoppingToken);
 
                     await channel.BasicAckAsync(
                         eventArgs.DeliveryTag,
@@ -270,17 +241,41 @@ public class Worker : BackgroundService
                         stoppingToken);
 
                     _logger.LogInformation(
-                        "Successfully processed event {EventId} from {SenderName}.",
-                        messageEvent.EventId,
-                        messageEvent.SenderName);
+                        "Successfully processed {EventType}, EventId={EventId}.",
+                        eventType,
+                        eventId);
+                }
+                catch (JsonException ex)
+                {
+                    _logger.LogError(
+                        ex,
+                        "Invalid event. Type={EventType}. Sending to DLQ.",
+                        eventType);
+
+                    await RecordMetricSafelyAsync(
+                        metrics => metrics.IncrementFailedAsync(),
+                        stoppingToken);
+
+                    await ForwardToDeadLetterOrRequeueAsync(
+                        channel,
+                        eventArgs.DeliveryTag,
+                        body,
+                        eventType,
+                        retryCount,
+                        stoppingToken);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(
                         ex,
-                        "Failed to process event {EventId}. Retry count: {RetryCount}.",
-                        messageEvent.EventId,
+                        "Failed to process event {EventId}. Type={EventType}, Retry={RetryCount}.",
+                        eventId,
+                        eventType,
                         retryCount);
+
+                    await RecordMetricSafelyAsync(
+                        metrics => metrics.IncrementFailedAsync(),
+                        stoppingToken);
 
                     try
                     {
@@ -291,12 +286,17 @@ public class Worker : BackgroundService
                             await PublishToRetryAsync(
                                 channel,
                                 body,
+                                eventType,
                                 nextRetryCount,
+                                stoppingToken);
+
+                            await RecordMetricSafelyAsync(
+                                metrics => metrics.IncrementRetriedAsync(),
                                 stoppingToken);
 
                             _logger.LogWarning(
                                 "Event {EventId} sent to Retry Queue. Attempt {Attempt}/{MaxAttempts}.",
-                                messageEvent.EventId,
+                                eventId,
                                 nextRetryCount,
                                 _settings.MaxRetryCount);
                         }
@@ -305,12 +305,13 @@ public class Worker : BackgroundService
                             await PublishToDeadLetterAsync(
                                 channel,
                                 body,
+                                eventType,
                                 retryCount,
                                 stoppingToken);
 
                             _logger.LogError(
                                 "Event {EventId} exceeded retry limit. Sent to DLQ.",
-                                messageEvent.EventId);
+                                eventId);
                         }
 
                         await channel.BasicAckAsync(
@@ -323,7 +324,7 @@ public class Worker : BackgroundService
                         _logger.LogError(
                             publishException,
                             "Failed to forward event {EventId}. Requeue original message.",
-                            messageEvent.EventId);
+                            eventId);
 
                         await channel.BasicNackAsync(
                             eventArgs.DeliveryTag,
@@ -363,6 +364,85 @@ public class Worker : BackgroundService
         }
     }
 
+    private async Task ProcessMessageCreatedAsync(
+        MessageCreatedEvent messageEvent,
+        CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<HistoryDbContext>();
+
+        var alreadyProcessed = await db.ProcessedEvents
+            .AnyAsync(
+                x => x.EventId == messageEvent.EventId,
+                cancellationToken);
+
+        if (alreadyProcessed)
+        {
+            _logger.LogInformation(
+                "Duplicate message event {EventId} ignored.",
+                messageEvent.EventId);
+
+            return;
+        }
+
+        var processedEvent = new ProcessedEvent
+        {
+            EventId = messageEvent.EventId,
+            MessageId = messageEvent.MessageId,
+            ConversationId = messageEvent.ConversationId,
+            SenderName = messageEvent.SenderName,
+            Content = messageEvent.Content,
+            CreatedAt = messageEvent.CreatedAt,
+            ProcessedAt = DateTime.UtcNow
+        };
+
+        db.ProcessedEvents.Add(processedEvent);
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task ProcessConversationClosedAsync(
+        ConversationClosedEvent closedEvent,
+        CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+
+        var db = scope.ServiceProvider
+            .GetRequiredService<HistoryDbContext>();
+
+        var alreadyProcessed = await db.ProcessedConversations
+            .AnyAsync(
+                x => x.EventId == closedEvent.EventId,
+                cancellationToken);
+
+        if (alreadyProcessed)
+        {
+            _logger.LogInformation(
+                "Duplicate conversation-closed event {EventId} ignored.",
+                closedEvent.EventId);
+
+            return;
+        }
+
+        var processedConversation = new ProcessedConversation
+        {
+            EventId = closedEvent.EventId,
+            ConversationId = closedEvent.ConversationId,
+            ClosedAt = closedEvent.ClosedAt,
+            ProcessedAt = DateTime.UtcNow
+        };
+
+        db.ProcessedConversations.Add(processedConversation);
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation(
+            "Conversation {ConversationId} closed event persisted.",
+            closedEvent.ConversationId);
+    }
+
     private static int GetRetryCount(
         IReadOnlyBasicProperties properties)
     {
@@ -378,9 +458,46 @@ public class Worker : BackgroundService
         return Convert.ToInt32(value);
     }
 
+    private async Task ForwardToDeadLetterOrRequeueAsync(
+        IChannel channel,
+        ulong deliveryTag,
+        byte[] body,
+        string? eventType,
+        int retryCount,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await PublishToDeadLetterAsync(
+                channel,
+                body,
+                eventType,
+                retryCount,
+                cancellationToken);
+
+            await channel.BasicAckAsync(
+                deliveryTag,
+                false,
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Could not forward invalid event to DLQ. Requeue original.");
+
+            await channel.BasicNackAsync(
+                deliveryTag,
+                false,
+                true,
+                cancellationToken);
+        }
+    }
+
     private async Task PublishToRetryAsync(
         IChannel channel,
         byte[] body,
+        string? eventType,
         int retryCount,
         CancellationToken cancellationToken)
     {
@@ -388,6 +505,7 @@ public class Worker : BackgroundService
         {
             Persistent = true,
             ContentType = "application/json",
+            Type = eventType,
             Headers = new Dictionary<string, object?>
             {
                 [RetryCountHeader] = retryCount
@@ -406,6 +524,7 @@ public class Worker : BackgroundService
     private async Task PublishToDeadLetterAsync(
         IChannel channel,
         byte[] body,
+        string? eventType,
         int retryCount,
         CancellationToken cancellationToken)
     {
@@ -413,6 +532,7 @@ public class Worker : BackgroundService
         {
             Persistent = true,
             ContentType = "application/json",
+            Type = eventType,
             Headers = new Dictionary<string, object?>
             {
                 [RetryCountHeader] = retryCount
@@ -426,5 +546,31 @@ public class Worker : BackgroundService
             basicProperties: properties,
             body: body,
             cancellationToken: cancellationToken);
+    }
+
+    private async Task RecordMetricSafelyAsync(
+        Func<IMetricsService, Task> recordMetric,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+
+            var metrics = scope.ServiceProvider
+                .GetRequiredService<IMetricsService>();
+
+            await recordMetric(metrics);
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            // Application is stopping.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Could not record message metric.");
+        }
     }
 }

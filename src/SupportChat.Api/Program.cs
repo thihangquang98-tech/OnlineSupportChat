@@ -4,41 +4,121 @@ using SupportChat.Api.Data;
 using SupportChat.Api.Hubs;
 using SupportChat.Api.Services;
 using SupportChat.Api.Settings;
+using SupportChat.Monitoring.Data;
+using SupportChat.Monitoring.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Register controllers
+// ========================================
+// 1. Register Controllers
+// ========================================
 builder.Services.AddControllers();
 
-// Register SQLite database
-var connectionString = builder.Configuration
-    .GetConnectionString("DefaultConnection");
+// ========================================
+// 2. Register Chat Database
+// ========================================
+var chatConnectionString = builder.Configuration
+    .GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException(
+        "Connection string 'DefaultConnection' was not found.");
 
 builder.Services.AddDbContext<ChatDbContext>(options =>
-    options.UseSqlite(connectionString));
+    options.UseSqlite(chatConnectionString));
 
-// Register RabbitMQ settings
+// ========================================
+// 3. Register Shared Monitoring Database
+// API and History Worker use the same database
+// ========================================
+var projectRoot = Path.GetFullPath(
+    Path.Combine(builder.Environment.ContentRootPath, "..", ".."));
+
+var monitoringDirectory = Path.Combine(projectRoot, "data");
+
+Directory.CreateDirectory(monitoringDirectory);
+
+var monitoringDatabase = Path.Combine(
+    monitoringDirectory,
+    "monitoring.db");
+
+var monitoringConnectionString =
+    $"Data Source={monitoringDatabase}";
+
+Console.WriteLine(
+    $"Monitoring DB: {monitoringDatabase}");
+
+builder.Services.AddDbContext<MonitoringDbContext>(options =>
+    options.UseSqlite(monitoringConnectionString));
+
+builder.Services.AddScoped<IMetricsService, MetricsService>();
+
+// ========================================
+// 4. Register RabbitMQ Settings
+// ========================================
 builder.Services.Configure<RabbitMqSettings>(
-    builder.Configuration.GetSection(RabbitMqSettings.SectionName)
-);
+    builder.Configuration.GetSection(
+        RabbitMqSettings.SectionName));
 
-// Register Chat Service
-// Register RabbitMQ Publisher
-builder.Services.AddSingleton<IRabbitMqPublisher, RabbitMqPublisher>();
+// Safe configuration diagnostic (never print password)
+var rabbitConfig = builder.Configuration
+    .GetSection(RabbitMqSettings.SectionName)
+    .Get<RabbitMqSettings>();
 
-// Register Chat Service
-builder.Services.AddScoped<IChatService, ChatService>();
+Console.WriteLine(
+    $"RabbitMQ Config: Host={rabbitConfig?.HostName}, " +
+    $"Port={rabbitConfig?.Port}, " +
+    $"ManagementPort={rabbitConfig?.ManagementPort}, " +
+    $"UserName={rabbitConfig?.UserName}, " +
+    $"PasswordConfigured={!string.IsNullOrWhiteSpace(rabbitConfig?.Password)}, " +
+    $"VirtualHost={rabbitConfig?.VirtualHost}");
 
-// Register SignalR
+// ========================================
+// 5. Register RabbitMQ Services
+// ========================================
+builder.Services.AddSingleton<
+    IRabbitMqPublisher,
+    RabbitMqPublisher>();
+
+builder.Services.AddHttpClient<
+    IRabbitMqMonitoringService,
+    RabbitMqMonitoringService>();
+
+// ========================================
+// 6. Register Chat Service
+// ========================================
+builder.Services.AddScoped<
+    IChatService,
+    ChatService>();
+
+// ========================================
+// 7. Register SignalR
+// ========================================
 builder.Services.AddSignalR();
 
-// Register OpenAPI and Swagger
+// ========================================
+// 8. Register Swagger
+// ========================================
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+// ========================================
+// 9. Build Application
+// ========================================
 var app = builder.Build();
 
-// Configure HTTP request pipeline
+// ========================================
+// 10. Initialize Monitoring Database
+// ========================================
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider
+        .GetRequiredService<MonitoringDbContext>();
+
+    await db.Database.EnsureCreatedAsync();
+}
+
+// ========================================
+// 11. Configure HTTP Pipeline
+// ========================================
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -49,10 +129,14 @@ app.UseHttpsRedirection();
 
 app.UseAuthorization();
 
-// Map REST API controllers
+// ========================================
+// 12. Map Endpoints
+// ========================================
 app.MapControllers();
 
-// Map SignalR Hub
 app.MapHub<ChatHub>("/chatHub");
 
+// ========================================
+// 13. Start Application
+// ========================================
 app.Run();

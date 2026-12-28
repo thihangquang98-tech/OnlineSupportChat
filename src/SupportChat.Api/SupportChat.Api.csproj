@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SupportChat.Contracts\SupportChat.Contracts.csproj" />
+    <ProjectReference Include="..\SupportChat.Monitoring\SupportChat.Monitoring.csproj" />
   </ItemGroup>
 
 </Project>

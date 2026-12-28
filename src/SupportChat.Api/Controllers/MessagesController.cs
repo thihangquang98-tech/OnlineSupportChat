@@ -1,3 +1,4 @@
+
 using Microsoft.AspNetCore.Mvc;
 using SupportChat.Api.DTOs;
 using SupportChat.Api.Services;
@@ -43,5 +44,29 @@ public class MessagesController : ControllerBase
                 message = ex.Message
             });
         }
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> GetMessages(Guid conversationId)
+    {
+        var messages = await _chatService.GetMessagesAsync(
+            conversationId);
+
+        if (messages == null)
+        {
+            return NotFound(new
+            {
+                message = "Không tìm thấy phiên hỗ trợ."
+            });
+        }
+
+        return Ok(messages.Select(message => new
+        {
+            message.Id,
+            message.ConversationId,
+            message.SenderName,
+            message.Content,
+            message.SentAt
+        }));
     }
 }

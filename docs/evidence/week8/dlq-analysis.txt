@@ -1,0 +1,23 @@
+WEEK 8 - DEAD LETTER QUEUE INVESTIGATION
+========================================
+
+Queue: supportchat.message.deadletter
+Message content: WEEK6_FORCE_RETRY_TEST
+EventId: 55828c0a-04e1-4ecd-bb14-fd1065840b46
+MessageId: 3ac88970-6c0e-494a-9886-7762667d4fdf
+ConversationId: 9a7d157d-b335-4983-8195-522e110b1991
+Retry count: 3
+Exchange: supportchat.deadletter.exchange
+Routing key: chat.message.deadletter
+
+Conclusion:
+This is an old retry test message from 2026-12-10.
+It reached the DLQ after three retries.
+The message was inspected with requeue enabled and remains in the DLQ.
+No message was purged or deleted.
+
+Final observed queue state:
+Main: 0 messages
+Retry: 0 messages
+DLQ: 1 message
+Worker: Healthy

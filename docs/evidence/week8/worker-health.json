@@ -1,0 +1,12 @@
+{
+  "status": "Healthy",
+  "worker": "History.Worker",
+  "queue": "supportchat.message.created",
+  "consumers": 1,
+  "queueState": "running",
+  "heartbeatStatus": "Running",
+  "lastHeartbeatAt": "2026-12-28T08:32:54Z",
+  "heartbeatAgeSeconds": 7.8175437,
+  "heartbeatTimeoutSeconds": 30,
+  "checkedAt": "2026-12-28T08:33:01.817548Z"
+}

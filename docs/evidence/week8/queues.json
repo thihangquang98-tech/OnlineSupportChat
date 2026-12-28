@@ -1,0 +1,31 @@
+{
+  "status": "Healthy",
+  "totalQueues": 3,
+  "checkedAt": "2026-12-28T08:33:01.7653208Z",
+  "queues": [
+    {
+      "name": "supportchat.message.created",
+      "messages": 0,
+      "messagesReady": 0,
+      "messagesUnacknowledged": 0,
+      "consumers": 1,
+      "state": "running"
+    },
+    {
+      "name": "supportchat.message.retry",
+      "messages": 0,
+      "messagesReady": 0,
+      "messagesUnacknowledged": 0,
+      "consumers": 0,
+      "state": "running"
+    },
+    {
+      "name": "supportchat.message.deadletter",
+      "messages": 1,
+      "messagesReady": 1,
+      "messagesUnacknowledged": 0,
+      "consumers": 0,
+      "state": "running"
+    }
+  ]
+}

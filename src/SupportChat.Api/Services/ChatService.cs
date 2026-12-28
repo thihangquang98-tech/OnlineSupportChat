@@ -19,6 +19,7 @@ public class ChatService : IChatService
         _rabbitMqPublisher = rabbitMqPublisher;
     }
 
+    // Gửi tin nhắn và publish sự kiện lên RabbitMQ
     public async Task<Message> SendMessageAsync(
         Guid conversationId,
         Guid participantId,
@@ -55,7 +56,7 @@ public class ChatService : IChatService
                 "Không thể gửi tin nhắn trong phiên đã đóng.");
         }
 
-        // 4. Tìm người tham gia theo ID
+        // 4. Kiểm tra người tham gia
         var participant = await _context.ConversationParticipants
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == participantId);
@@ -66,13 +67,11 @@ public class ChatService : IChatService
                 $"Không tìm thấy Participant có ID: {participantId}");
         }
 
-        // 5. Xác nhận người tham gia thuộc đúng phiên
+        // 5. Kiểm tra người tham gia có thuộc phiên này không
         if (participant.ConversationId != conversationId)
         {
             throw new InvalidOperationException(
-                $"Participant không thuộc cuộc hội thoại này. " +
-                $"Participant ConversationId: {participant.ConversationId}, " +
-                $"Request ConversationId: {conversationId}");
+                "Participant không thuộc cuộc hội thoại này.");
         }
 
         // 6. Tạo tin nhắn
@@ -85,11 +84,11 @@ public class ChatService : IChatService
             SentAt = DateTime.UtcNow
         };
 
-        // 7. Lưu tin nhắn vào SQLite
+        // 7. Lưu tin nhắn vào database của Chat API
         _context.Messages.Add(message);
         await _context.SaveChangesAsync();
 
-        // 8. Tạo sự kiện
+        // 8. Tạo sự kiện MessageCreatedEvent
         var messageEvent = new MessageCreatedEvent
         {
             MessageId = message.Id,
@@ -104,5 +103,28 @@ public class ChatService : IChatService
             messageEvent);
 
         return message;
+    }
+
+    // Lấy lịch sử tin nhắn theo ConversationId
+    public async Task<List<Message>?> GetMessagesAsync(
+        Guid conversationId)
+    {
+        // 1. Kiểm tra phiên hỗ trợ có tồn tại không
+        var conversationExists = await _context.Conversations
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == conversationId);
+
+        if (!conversationExists)
+        {
+            return null;
+        }
+
+        // 2. Lấy danh sách tin nhắn và sắp xếp theo thời gian
+        return await _context.Messages
+            .AsNoTracking()
+            .Where(m => m.ConversationId == conversationId)
+            .OrderBy(m => m.SentAt)
+            .ThenBy(m => m.Id)
+            .ToListAsync();
     }
 }

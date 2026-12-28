@@ -7,7 +7,9 @@ public class RabbitMqSettings
 
     public string HostName { get; set; } = "localhost";
 
-    public int Port { get; set; } = 5672;
+    public int Port { get; set; } = 5674;
+
+    public int ManagementPort { get; set; } = 15674;
 
     public string UserName { get; set; } = string.Empty;
 

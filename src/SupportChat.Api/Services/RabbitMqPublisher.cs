@@ -1,62 +1,126 @@
 
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using SupportChat.Contracts.Events;
 using SupportChat.Api.Settings;
+using SupportChat.Monitoring.Services;
 
 namespace SupportChat.Api.Services;
 
 public class RabbitMqPublisher : IRabbitMqPublisher, IAsyncDisposable
 {
     private readonly RabbitMqSettings _settings;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<RabbitMqPublisher> _logger;
     private readonly SemaphoreSlim _publishLock = new(1, 1);
 
     private IConnection? _connection;
     private IChannel? _channel;
 
-    public RabbitMqPublisher(IOptions<RabbitMqSettings> options)
+    public RabbitMqPublisher(
+        IOptions<RabbitMqSettings> options,
+        IServiceScopeFactory scopeFactory,
+        ILogger<RabbitMqPublisher> logger)
     {
         _settings = options.Value;
+        _scopeFactory = scopeFactory;
+        _logger = logger;
     }
 
-    public async Task PublishMessageCreatedAsync(
+    public Task PublishMessageCreatedAsync(
         MessageCreatedEvent messageEvent,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(messageEvent);
 
+        return PublishEventAsync(
+            messageEvent,
+            nameof(MessageCreatedEvent),
+            cancellationToken);
+    }
+
+    public Task PublishConversationClosedAsync(
+        ConversationClosedEvent closedEvent,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(closedEvent);
+
+        return PublishEventAsync(
+            closedEvent,
+            nameof(ConversationClosedEvent),
+            cancellationToken);
+    }
+
+    private async Task PublishEventAsync<TEvent>(
+        TEvent eventData,
+        string eventType,
+        CancellationToken cancellationToken)
+    {
         await _publishLock.WaitAsync(cancellationToken);
 
         try
         {
             await EnsureChannelAsync(cancellationToken);
 
-            // Chuyển event thành JSON
-            var body = JsonSerializer.SerializeToUtf8Bytes(messageEvent);
+            var body = JsonSerializer.SerializeToUtf8Bytes(eventData);
 
-            // Cấu hình message bền vững
+            var eventId = eventData switch
+            {
+                MessageCreatedEvent message => message.EventId,
+                ConversationClosedEvent closed => closed.EventId,
+                _ => throw new InvalidOperationException(
+                    $"Unsupported event type: {eventType}")
+            };
+
             var properties = new BasicProperties
             {
                 ContentType = "application/json",
                 DeliveryMode = DeliveryModes.Persistent,
-                MessageId = messageEvent.EventId.ToString(),
-                Type = nameof(MessageCreatedEvent)
+                MessageId = eventId.ToString(),
+                Type = eventType
             };
 
-            // Gửi message và chờ Publisher Confirm
             await _channel!.BasicPublishAsync(
                 exchange: _settings.Exchange,
                 routingKey: _settings.RoutingKey,
                 mandatory: true,
                 basicProperties: properties,
                 body: body,
-                cancellationToken: cancellationToken
-            );
+                cancellationToken: cancellationToken);
+
+            await RecordPublishedMetricAsync(cancellationToken);
+
+            _logger.LogInformation(
+                "Published {EventType}. EventId={EventId}",
+                eventType,
+                eventId);
         }
         finally
         {
             _publishLock.Release();
+        }
+    }
+
+    private async Task RecordPublishedMetricAsync(
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+
+            var metrics = scope.ServiceProvider
+                .GetRequiredService<IMetricsService>();
+
+            await metrics.IncrementPublishedAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Failed to record Published metric.");
         }
     }
 
@@ -80,29 +144,22 @@ public class RabbitMqPublisher : IRabbitMqPublisher, IAsyncDisposable
             VirtualHost = _settings.VirtualHost
         };
 
-        // Tạo kết nối RabbitMQ
         _connection = await factory.CreateConnectionAsync(
-            cancellationToken
-        );
+            cancellationToken);
 
-        // Tạo channel có bật Publisher Confirms
         _channel = await _connection.CreateChannelAsync(
             new CreateChannelOptions(
                 publisherConfirmationsEnabled: true,
-                publisherConfirmationTrackingEnabled: true
-            ),
-            cancellationToken
-        );
+                publisherConfirmationTrackingEnabled: true),
+            cancellationToken);
 
-        // Khai báo Topic Exchange
         await _channel.ExchangeDeclareAsync(
             exchange: _settings.Exchange,
             type: ExchangeType.Topic,
             durable: true,
             autoDelete: false,
             arguments: null,
-            cancellationToken: cancellationToken
-        );
+            cancellationToken: cancellationToken);
     }
 
     private async Task DisposeConnectionAsync()
@@ -135,4 +192,3 @@ public class RabbitMqPublisher : IRabbitMqPublisher, IAsyncDisposable
         }
     }
 }
-

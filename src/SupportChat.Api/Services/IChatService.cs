@@ -10,4 +10,8 @@ public interface IChatService
         Guid participantId,
         string content
     );
+
+    Task<List<Message>?> GetMessagesAsync(
+        Guid conversationId
+    );
 }

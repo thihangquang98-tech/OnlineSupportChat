@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using SupportChat.Api.Data;
 using SupportChat.Api.DTOs;
 using SupportChat.Api.Models;
+using SupportChat.Api.Services;
+using SupportChat.Contracts.Events;
 
 namespace SupportChat.Api.Controllers;
 
@@ -12,10 +14,17 @@ namespace SupportChat.Api.Controllers;
 public class ConversationsController : ControllerBase
 {
     private readonly ChatDbContext _context;
+    private readonly IRabbitMqPublisher _publisher;
+    private readonly ILogger<ConversationsController> _logger;
 
-    public ConversationsController(ChatDbContext context)
+    public ConversationsController(
+        ChatDbContext context,
+        IRabbitMqPublisher publisher,
+        ILogger<ConversationsController> logger)
     {
         _context = context;
+        _publisher = publisher;
+        _logger = logger;
     }
 
     // GET: api/conversations
@@ -204,36 +213,90 @@ public class ConversationsController : ControllerBase
             });
         }
 
+        DateTime closedAt;
+
         if (conversation.Status == ConversationStatus.Closed)
         {
-            return Conflict(new
+            // Gửi lại cùng EventId nếu lần publish trước thất bại.
+            closedAt = conversation.ClosedAt ?? DateTime.UtcNow;
+        }
+        else
+        {
+            closedAt = DateTime.UtcNow;
+
+            var updatedRows = await _context.Conversations
+                .Where(c => c.Id == id &&
+                            c.Status != ConversationStatus.Closed)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(
+                        c => c.Status,
+                        ConversationStatus.Closed)
+                    .SetProperty(
+                        c => c.ClosedAt,
+                        closedAt));
+
+            if (updatedRows == 0)
             {
-                message = "Cuộc trò chuyện đã được đóng trước đó."
-            });
+                conversation = await _context.Conversations
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.Id == id);
+
+                if (conversation == null)
+                {
+                    return NotFound();
+                }
+
+                if (conversation.Status != ConversationStatus.Closed)
+                {
+                    return Conflict(new
+                    {
+                        message = "Không thể đóng cuộc trò chuyện."
+                    });
+                }
+
+                closedAt = conversation.ClosedAt ?? closedAt;
+            }
         }
 
-        var closedAt = DateTime.UtcNow;
-
-        var updatedRows = await _context.Conversations
-            .Where(c => c.Id == id && c.Status != ConversationStatus.Closed)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(c => c.Status, ConversationStatus.Closed)
-                .SetProperty(c => c.ClosedAt, closedAt));
-
-        if (updatedRows == 0)
+        var closedEvent = new ConversationClosedEvent
         {
-            return Conflict(new
-            {
-                message = "Cuộc trò chuyện đã đóng hoặc không thể đóng."
-            });
+            // ID ổn định để Worker nhận diện event gửi lại.
+            EventId = id,
+            ConversationId = id,
+            ClosedAt = closedAt
+        };
+
+        try
+        {
+            await _publisher.PublishConversationClosedAsync(
+                closedEvent,
+                HttpContext.RequestAborted);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "Conversation {ConversationId} was closed but its event could not be published.",
+                id);
+
+            return StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new
+                {
+                    message = "Hội thoại đã đóng nhưng chưa gửi được sự kiện đến RabbitMQ. Hãy gọi lại API đóng hội thoại để thử gửi lại.",
+                    conversationId = id,
+                    status = ConversationStatus.Closed.ToString(),
+                    closedAt
+                });
         }
 
         return Ok(new
         {
-            message = "Đã đóng cuộc trò chuyện thành công.",
+            message = "Đã đóng cuộc trò chuyện và publish sự kiện thành công.",
             conversationId = id,
             status = ConversationStatus.Closed.ToString(),
-            closedAt
+            closedAt,
+            eventId = closedEvent.EventId
         });
     }
 }
